@@ -65,20 +65,49 @@ test.describe('Document templates', () => {
       const refused = 'is a GST variable';
       for (const name of ['Save', 'Save', 'Check', 'Preview PDF']) await press(name, refused);
 
-      // Nothing ticked: the page can say so itself.
+      // Nothing ticked: the error shows under "Used for", focuses the first checkbox, and clears on the first tick.
+      const typesProblem = page.locator('#tpl-types-problem');
+      const typesGroup = page.locator('fieldset').filter({ hasText: 'Used for' });
+      const firstType = typesGroup.getByRole('checkbox').first();
       await page.getByLabel('Delivery Challan', { exact: true }).uncheck();
       await expect(problem).toHaveCount(0);
       await page.getByLabel('Tax Invoice', { exact: true }).uncheck();
-      await press('Save', 'Tick at least one document type');
+      for (const name of ['Save', 'Check', 'Preview PDF']) {
+        await button(name).scrollIntoViewIfNeeded();
+        await button(name).click();
+        await expect(typesProblem).toHaveText('Tick at least one document type.');
+        await expect(typesProblem).toBeInViewport({ ratio: 1 });
+        await expect(typesGroup).toHaveAttribute('aria-describedby', 'tpl-types-problem');
+        await expect(firstType).toBeFocused();
+        await expect(problem).toHaveCount(0);
+      }
+
+      // Both Name and Used for missing on Save: show both messages and move focus to Name.
+      const nameInput = page.locator('#tpl-name');
+      const nameProblem = page.locator('#tpl-name-problem');
+      await nameInput.fill('');
+      await button('Save').scrollIntoViewIfNeeded();
+      await button('Save').click();
+      await expect(nameProblem).toHaveText('Give the template a name.');
+      await expect(typesProblem).toHaveText('Tick at least one document type.');
+      await expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+      await expect(nameInput).toHaveAttribute('aria-describedby', 'tpl-name-problem');
+      await expect(nameInput).toBeInViewport({ ratio: 1 });
+      await expect(nameInput).toBeFocused();
+
+      // Typing the first letter clears the Name error without scrolling; Used for stays until ticked.
+      const scrollBeforeType = await page.evaluate(() => window.scrollY);
+      await nameInput.pressSequentially('L');
+      await expect(nameProblem).toHaveCount(0);
+      await expect(typesProblem).toHaveText('Tick at least one document type.');
+      expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeType);
+      await nameInput.fill('Letterhead');
+
       await page.getByLabel('Tax Invoice', { exact: true }).check();
+      await expect(typesProblem).toHaveCount(0);
       await expect(problem).toHaveCount(0);
 
-      await page.fill('#tpl-name', '');
-      await press('Save', 'Give the template a name.');
-      await page.fill('#tpl-name', 'Letterhead');
-
       await page.fill('#tpl-css', '</style>');
-      await expect(problem).not.toContainText('Give the template a name.');
       await press('Check', "The CSS cannot contain '</style>'.");
       await page.fill('#tpl-css', '');
       await expect(problem).toHaveCount(0);

@@ -10,6 +10,7 @@ import {
   paletteGroups,
   parseImportFile,
   pressProblem,
+  pressProblems,
   previewFit,
   problemText,
   revealProblem,
@@ -245,22 +246,48 @@ describe('previewFit', () => {
 describe('a refused press', () => {
   const input = { name: 'Letterhead', html: '<p>x</p>', document_types: ['tax_invoice'] as TemplateDocumentType[] };
 
-  it('says what is missing before asking the server', () => {
+  it('says what is missing and which field each message belongs to', () => {
     expect(pressProblem('save', input, null)).toBeNull();
-    expect(pressProblem('save', { ...input, name: ' ' }, null)).toBe('Give the template a name.');
+    expect(pressProblems('save', input, null)).toEqual([]);
+    expect(pressProblem('save', { ...input, name: ' ' }, null)).toEqual({
+      field: 'name',
+      message: 'Give the template a name.',
+    });
     expect(pressProblem('check', { ...input, name: '' }, null)).toBeNull();
+    expect(pressProblem('pdf', { ...input, name: '' }, null)).toBeNull();
+    expect(pressProblems('save', { ...input, name: ' ', document_types: [] }, null)).toEqual([
+      { field: 'name', message: 'Give the template a name.' },
+      { field: 'document_types', message: 'Tick at least one document type.' },
+    ]);
     for (const kind of ['save', 'check', 'pdf'] as const) {
-      expect(pressProblem(kind, { ...input, document_types: [] }, null)).toBe('Tick at least one document type under “Used for”.');
-      expect(pressProblem(kind, { ...input, html: ' ' }, null)).toBe('The HTML box is empty.');
-      expect(pressProblem(kind, input, 'Custom field "a" is listed twice.')).toBe('Custom field "a" is listed twice.');
+      expect(pressProblem(kind, { ...input, document_types: [] }, null)).toEqual({
+        field: 'document_types',
+        message: 'Tick at least one document type.',
+      });
+      expect(pressProblem(kind, { ...input, html: ' ' }, null)).toEqual({
+        field: 'html',
+        message: 'The HTML box is empty.',
+      });
+      expect(pressProblem(kind, input, 'Custom field "a" is listed twice.')).toEqual({
+        field: 'html',
+        message: 'Custom field "a" is listed twice.',
+      });
     }
   });
 
-  it('focuses the message without a jump, then brings it to the middle of the screen', () => {
+  it('focuses the target without a jump, then brings it or a separate scroll target to the middle', () => {
     const element = { focus: vi.fn(), scrollIntoView: vi.fn() };
     revealProblem(element);
     expect(element.focus).toHaveBeenCalledWith({ preventScroll: true });
     expect(element.scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+
+    const focusTarget = { focus: vi.fn(), scrollIntoView: vi.fn() };
+    const scrollTarget = { scrollIntoView: vi.fn() };
+    revealProblem(focusTarget, scrollTarget);
+    expect(focusTarget.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(focusTarget.scrollIntoView).not.toHaveBeenCalled();
+    expect(scrollTarget.scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+
     expect(() => revealProblem(null)).not.toThrow();
   });
 });
