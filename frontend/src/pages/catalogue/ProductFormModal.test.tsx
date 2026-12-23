@@ -57,11 +57,17 @@ function storePrefs(prefs: object) {
 
 /* Vitest runs in node with no DOM here, so the form is read back from the
    server-rendered markup. */
-function render(props: { row?: CatalogueRow | null; template?: CatalogueRow | null; countsStock?: boolean }) {
+function render(props: {
+  row?: CatalogueRow | null;
+  template?: CatalogueRow | null;
+  initialProducable?: boolean;
+  countsStock?: boolean;
+}) {
   const html = renderToStaticMarkup(
     <ProductFormModal
       row={props.row ?? null}
       template={props.template}
+      initialProducable={props.initialProducable}
       countsStock={props.countsStock}
       onCancel={noop}
       onSaved={noop}
@@ -366,5 +372,45 @@ describe('Turn on stock counting (issue 1310)', () => {
     const { html } = render({ countsStock: false });
     expect(html).not.toContain('product-current-stock');
     expect(html).toContain('Opening stock');
+  });
+});
+
+describe('ProductFormModal made-in-house entry (issue 1898)', () => {
+  beforeEach(() => localStorage.clear());
+
+  test('opens with in-house ticked and visible without changing More options prefs', () => {
+    storePrefs({ showAdvanced: false, used: [] });
+    const before = localStorage.getItem('product_form_prefs');
+
+    const { html } = render({ initialProducable: true });
+    expect(html).toMatch(/<input type="checkbox"[^>]*checked=""[^>]*\/><span>This product is manufactured in-house<\/span>/);
+    expect(html).toContain('Its parts come off your stock each time you produce it.');
+    expect(html).toContain('Next: after Create product, you list the parts it uses.');
+    expect(html).not.toContain('Producing it consumes its bill of materials.');
+    expect(html).not.toContain('Save the product first, then set its bill of materials from the row menu.');
+    expect(html.toLowerCase()).not.toContain('producable');
+    expect(html).not.toMatch(/<input id="product-more-options"[^>]*checked/);
+    expect(localStorage.getItem('product_form_prefs')).toBe(before);
+
+    const plain = render({});
+    expect(plain.html).not.toContain('This product is manufactured in-house');
+  });
+
+  test('keeps the Configure bill of materials button in edit mode and ignores initialProducable', () => {
+    const { html } = render({
+      row: row({ is_producable: true }),
+      initialProducable: true,
+    });
+    expect(html).toContain('Configure bill of materials');
+    expect(html).toContain('Its parts come off your stock each time you produce it.');
+    expect(html).not.toContain('Next: after Create product, you list the parts it uses.');
+  });
+
+  test('passes the created product to onSaved on create and routes producable saves to BOM', () => {
+    expect(formSource).toMatch(/onSaved\(savedMessage\(`\$\{payload\.name\} created\.\$\{madeCode\}`, created\.data\), created\.data\);/);
+    const catalogueSource = readFileSync(fileURLToPath(new URL('../CataloguePage.tsx', import.meta.url)), 'utf8');
+    expect(catalogueSource).toContain('if (created?.is_producable)');
+    expect(catalogueSource).toContain('saved. Now add the parts it uses.');
+    expect(catalogueSource).toContain('setBomTarget({ id: created.id, name: created.name });');
   });
 });

@@ -64,6 +64,8 @@ type ProductFormModalProps = {
   row: CatalogueRow | null;
   /** When creating, an existing product to start from (the row's Duplicate action). */
   template?: CatalogueRow | null;
+  /** When creating a blank product, start with in-house manufacturing ticked and visible. */
+  initialProducable?: boolean;
   /**
    * 'stock' opens the form scrolled to, and focused on, the "Keep count of
    * stock" checkbox (the "Not tracked · Turn on" cell). Otherwise the first field.
@@ -71,7 +73,7 @@ type ProductFormModalProps = {
   initialFocus?: 'stock' | null;
   /** `changed` is true when the product was already saved before the form closed. */
   onCancel: (changed?: boolean) => void;
-  onSaved: (message: string) => void;
+  onSaved: (message: string, created?: Product) => void;
   /**
    * Turning on serial tracking for a product that already holds stock owes one
    * serial per unit on the shelf, so that edit finishes in the backfill sheet.
@@ -109,7 +111,7 @@ type FormState = {
   production_cost: string;
 };
 
-function emptyForm(countsStock: boolean): FormState {
+function emptyForm(countsStock: boolean, initialProducable = false): FormState {
   return {
     sku: '',
     name: '',
@@ -127,7 +129,7 @@ function emptyForm(countsStock: boolean): FormState {
     track_serials: false,
     initial_quantity: '0',
     serial_numbers: [],
-    is_producable: false,
+    is_producable: initialProducable,
     production_cost: '',
   };
 }
@@ -180,6 +182,7 @@ function RequiredMark() {
 export default function ProductFormModal({
   row,
   template = null,
+  initialProducable = false,
   initialFocus = null,
   onCancel: onCancelProp,
   onSaved,
@@ -191,7 +194,7 @@ export default function ProductFormModal({
   const source = row ?? template;
   const [form, setForm] = useState<FormState>(() => {
     if (row) return formFromRow(row);
-    return template ? duplicateForm(template) : emptyForm(countsStock);
+    return template ? duplicateForm(template) : emptyForm(countsStock, initialProducable);
   });
   const [customUnit, setCustomUnit] = useState(() =>
     source && source.unit && !UNIT_OPTIONS.includes(source.unit) ? source.unit : '',
@@ -465,7 +468,7 @@ export default function ProductFormModal({
           });
         }
         const madeCode = payload.sku ? '' : ` Item code: ${created.data.sku}.`;
-        onSaved(savedMessage(`${payload.name} created.${madeCode}`, created.data));
+        onSaved(savedMessage(`${payload.name} created.${madeCode}`, created.data), created.data);
       }
     } catch (err) {
       submitGuard.release();
@@ -893,7 +896,7 @@ export default function ProductFormModal({
                       />
                       <span>This product is manufactured in-house</span>
                     </label>
-                    <p className="field-hint">Producing it consumes its bill of materials.</p>
+                    <p className="field-hint">Its parts come off your stock each time you produce it.</p>
 
                     {form.is_producable ? (
                       <>
@@ -920,7 +923,7 @@ export default function ProductFormModal({
                           </button>
                         ) : (
                           <p className="field-hint">
-                            Save the product first, then set its bill of materials from the row menu.
+                            Next: after Create product, you list the parts it uses.
                           </p>
                         )}
                       </>
