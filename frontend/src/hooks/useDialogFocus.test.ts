@@ -264,3 +264,36 @@ describe('catalogue dialogs keep keyboard focus inside (issue 1198)', () => {
     expect(source).not.toContain('fileInputRef.current?.focus()');
   });
 });
+
+describe('billing-path dialogs keep keyboard focus inside (issue 1198)', () => {
+  const dialogs = [
+    '../components/InvoicePreview.tsx',
+    '../components/CreateInvoiceModal.tsx',
+    '../pages/invoices/components/SerialPickerModal.tsx',
+    '../pages/invoices/components/StockUpdateModal.tsx',
+    '../pages/CreditNotesPage.tsx',
+  ];
+
+  for (const file of dialogs) {
+    it(`${file.split('/').pop()} gives its panel to useDialogFocus`, () => {
+      const source = readFileSync(new URL(file, import.meta.url), 'utf8');
+      expect(source).toContain('useDialogFocus(panelRef');
+      expect(source).toContain('ref={panelRef}');
+      expect(source).toContain('tabIndex={-1}');
+      expect(source).toContain("outline: 'none'");
+    });
+  }
+
+  it('SerialPickerModal leaves search focus to the hook so touch screens do not open the keyboard', () => {
+    const source = readFileSync(new URL(dialogs[2], import.meta.url), 'utf8');
+    expect(source).toContain('useDialogFocus(panelRef, { initialFocus: searchRef })');
+    expect(source).not.toContain('searchRef.current?.focus()');
+  });
+
+  it('the two always-mounted billing dialogs only trap focus while open', () => {
+    const stock = readFileSync(new URL(dialogs[3], import.meta.url), 'utf8');
+    const creditNotes = readFileSync(new URL(dialogs[4], import.meta.url), 'utf8');
+    expect(stock).toContain('useDialogFocus(panelRef, { active: showStockUpdateModal })');
+    expect(creditNotes).toContain('useDialogFocus(panelRef, { active: formOpen })');
+  });
+});
