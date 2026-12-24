@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isTextFieldElement, nextFocusIndex, pickInitialTarget, shouldInterceptTab } from './useDialogFocus';
 
 describe('isTextFieldElement', () => {
@@ -268,6 +268,7 @@ describe('catalogue dialogs keep keyboard focus inside (issue 1198)', () => {
 describe('billing-path dialogs keep keyboard focus inside (issue 1198)', () => {
   const dialogs = [
     '../components/InvoicePreview.tsx',
+    '../components/EwayBillModal.tsx',
     '../components/CreateInvoiceModal.tsx',
     '../pages/invoices/components/SerialPickerModal.tsx',
     '../pages/invoices/components/StockUpdateModal.tsx',
@@ -284,16 +285,168 @@ describe('billing-path dialogs keep keyboard focus inside (issue 1198)', () => {
     });
   }
 
+  it('EwayBillModal reuses one persistent panel across loading, form, error, and json-done states', () => {
+    const source = readFileSync(new URL('../components/EwayBillModal.tsx', import.meta.url), 'utf8');
+    expect(source.match(/className="modal-panel"/g)?.length).toBe(1);
+    expect(source).toContain('ref={panelRef} tabIndex={-1} className="modal-panel"');
+  });
+
   it('SerialPickerModal leaves search focus to the hook so touch screens do not open the keyboard', () => {
-    const source = readFileSync(new URL(dialogs[2], import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../pages/invoices/components/SerialPickerModal.tsx', import.meta.url), 'utf8');
     expect(source).toContain('useDialogFocus(panelRef, { initialFocus: searchRef })');
     expect(source).not.toContain('searchRef.current?.focus()');
   });
 
   it('the two always-mounted billing dialogs only trap focus while open', () => {
-    const stock = readFileSync(new URL(dialogs[3], import.meta.url), 'utf8');
-    const creditNotes = readFileSync(new URL(dialogs[4], import.meta.url), 'utf8');
+    const stock = readFileSync(new URL('../pages/invoices/components/StockUpdateModal.tsx', import.meta.url), 'utf8');
+    const creditNotes = readFileSync(new URL('../pages/CreditNotesPage.tsx', import.meta.url), 'utf8');
     expect(stock).toContain('useDialogFocus(panelRef, { active: showStockUpdateModal })');
     expect(creditNotes).toContain('useDialogFocus(panelRef, { active: formOpen })');
+  });
+});
+
+describe('nested useDialogFocus runtime stacking', () => {
+  type FakeEl = {
+    tagName: string;
+    type?: string;
+    hidden?: boolean;
+    tabIndex: number;
+    disabled?: boolean;
+    children: FakeEl[];
+    focus: () => void;
+    matches: (selector: string) => boolean;
+    getClientRects: () => unknown[];
+    querySelectorAll: (selector: string) => FakeEl[];
+    contains: (target: FakeEl) => boolean;
+  };
+
+  function makeEnv() {
+    const listeners = new Map<string, Set<(e: KeyboardEvent) => void>>();
+    let activeElement: FakeEl | null = null;
+    const makeEl = (tagName: string, children: FakeEl[] = [], opts: { disabled?: boolean; type?: string } = {}): FakeEl => {
+      const el: FakeEl = {
+        tagName,
+        type: opts.type,
+        tabIndex: 0,
+        disabled: opts.disabled ?? false,
+        children,
+        focus: () => { activeElement = el; },
+        matches: (selector: string) => selector === ':disabled' && Boolean(el.disabled),
+        getClientRects: () => [{}],
+        querySelectorAll: (selector: string) => {
+          const wantFields = selector === 'input, select, textarea';
+          const out: FakeEl[] = [];
+          const walk = (node: FakeEl) => {
+            for (const child of node.children) {
+              const tag = child.tagName.toLowerCase();
+              const isMatch = wantFields
+                ? ['input', 'select', 'textarea'].includes(tag)
+                : ['a', 'button', 'input', 'select', 'textarea'].includes(tag);
+              if (isMatch) out.push(child);
+              walk(child);
+            }
+          };
+          walk(el);
+          return out;
+        },
+        contains: (target: FakeEl) => el === target || el.children.some((c) => c.contains(target)),
+      };
+      return el;
+    };
+    const body = makeEl('body');
+    const win = {
+      addEventListener: (type: string, fn: (e: KeyboardEvent) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (e: KeyboardEvent) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+      getComputedStyle: () => ({ visibility: 'visible' }),
+      matchMedia: () => ({ matches: false }),
+    };
+    const doc = {
+      body,
+      get activeElement() { return activeElement; },
+      querySelector: () => null,
+    };
+    const dispatchTab = (shiftKey = false) => {
+      let prevented = false;
+      const event = { key: 'Tab', shiftKey, preventDefault: () => { prevented = true; } } as unknown as KeyboardEvent;
+      for (const fn of [...(listeners.get('keydown') ?? [])]) fn(event);
+      return prevented;
+    };
+    return { makeEl, body, win, doc, dispatchTab, getActive: () => activeElement };
+  }
+
+  it('keeps Tab trapped in the nested modal and restores focus to the parent dialog on close', async () => {
+    const env = makeEnv();
+    const opener = env.makeEl('button');
+    const previewClose = env.makeEl('button');
+    const ewayButton = env.makeEl('button');
+    const previewPanel = env.makeEl('div', [previewClose, ewayButton]);
+    const ewayClose = env.makeEl('button');
+    const ewayInput = env.makeEl('input', [], { type: 'text' });
+    const ewayGenerate = env.makeEl('button');
+    const ewayPanel = env.makeEl('div', [ewayClose, ewayInput, ewayGenerate]);
+    env.body.children.push(opener, previewPanel, ewayPanel);
+    opener.focus();
+
+    vi.stubGlobal('window', env.win);
+    vi.stubGlobal('document', env.doc);
+
+    try {
+      const cleanups: Array<() => void> = [];
+      vi.resetModules();
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react');
+        return {
+          ...actual,
+          useEffect: (fn: () => void | (() => void)) => {
+            const teardown = fn();
+            if (typeof teardown === 'function') cleanups.push(teardown);
+          },
+          useRef: <T,>(init: T) => ({ current: init }),
+        };
+      });
+      const { useDialogFocus } = await import('./useDialogFocus');
+
+      // Open outer dialog (InvoicePreview)
+      useDialogFocus({ current: previewPanel as unknown as HTMLElement });
+      expect(env.getActive()).toBe(previewPanel);
+
+      // User activates the E-Way Bill button inside InvoicePreview
+      ewayButton.focus();
+      expect(env.getActive()).toBe(ewayButton);
+
+      // Open nested dialog (EwayBillModal) on top
+      useDialogFocus({ current: ewayPanel as unknown as HTMLElement });
+      expect(env.getActive()).toBe(ewayInput);
+
+      // Tab from last element in nested dialog wraps inside nested dialog, not back to preview
+      ewayGenerate.focus();
+      expect(env.dispatchTab(false)).toBe(true);
+      expect(env.getActive()).toBe(ewayClose);
+
+      // Shift+Tab from first element in nested dialog wraps to last element of nested dialog
+      expect(env.dispatchTab(true)).toBe(true);
+      expect(env.getActive()).toBe(ewayGenerate);
+
+      // Closing nested dialog pops it from dialogStack and restores focus to ewayButton
+      cleanups.pop()!();
+      expect(env.getActive()).toBe(ewayButton);
+
+      // Outer dialog now traps Tab again
+      expect(env.dispatchTab(false)).toBe(true);
+      expect(env.getActive()).toBe(previewClose);
+
+      // Closing outer dialog restores focus to opener
+      cleanups.pop()!();
+      expect(env.getActive()).toBe(opener);
+
+      vi.doUnmock('react');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
