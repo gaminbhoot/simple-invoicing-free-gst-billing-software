@@ -38,12 +38,13 @@ import {
   snippetFor,
   problemFromBody,
   isTemplateDirty,
-  pressProblem,
+  pressProblems,
   previewFit,
   revealProblem,
   starterFor,
   toggle,
   type CustomRow,
+  type PressProblemField,
   type TemplateProblem,
 } from '../features/templates/editor';
 import type {
@@ -259,22 +260,32 @@ export default function DocumentTemplatesPage() {
   );
 }
 
-function TemplateEditor({
+export function TemplateEditor({
   meta,
   initial,
   onClose,
+  initialNameError = '',
+  initialTypesError = '',
 }: {
   meta: TemplateVariables;
   initial: Editing;
   onClose: (savedName: string | null) => void;
+  initialNameError?: string;
+  initialTypesError?: string;
 }) {
   const opened = useMemo(() => openForComposition(initial.input, meta), [initial.input, meta]);
   const [input, setInput] = useState<TemplateInput>(opened.input);
   const [rows, setRows] = useState<CustomRow[]>(() => customRows(initial.input.custom_fields));
   const [problem, setProblem] = useState<TemplateProblem | null>(null);
+  const [nameError, setNameError] = useState(initialNameError);
+  const [typesError, setTypesError] = useState(initialTypesError);
   // Counts the presses of Save, Check or Preview PDF that were refused, so the same problem is shown again.
   const [refusals, setRefusals] = useState(0);
+  const refusalTarget = useRef<PressProblemField>('html');
   const presses = useRef(0);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const typesErrorRef = useRef<HTMLElement>(null);
+  const firstTypeRef = useRef<HTMLInputElement>(null);
   const problemRef = useRef<HTMLParagraphElement>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState<'save' | 'pdf' | 'check' | null>(null);
@@ -309,23 +320,39 @@ function TemplateEditor({
 
   // Only for a press. The check that runs while typing never moves the page or the focus.
   useEffect(() => {
-    if (refusals > 0) revealProblem(problemRef.current);
+    if (refusals === 0) return;
+    if (refusalTarget.current === 'name') {
+      revealProblem(nameRef.current);
+    } else if (refusalTarget.current === 'document_types') {
+      revealProblem(firstTypeRef.current, typesErrorRef.current ?? firstTypeRef.current);
+    } else {
+      revealProblem(problemRef.current);
+    }
   }, [refusals]);
 
   function refuse(found: TemplateProblem) {
     setMessage('');
     setProblem(found);
+    refusalTarget.current = 'html';
     setRefusals((n) => n + 1);
   }
 
   /** Starts a press, or refuses it for something the page can already see. */
   function startPress(kind: 'save' | 'pdf' | 'check'): boolean {
     presses.current += 1;
-    const text = pressProblem(kind, input, custom.error);
-    if (text) {
-      refuse({ message: text, variable: null, line: null });
+    const found = pressProblems(kind, input, custom.error);
+    if (found.length > 0) {
+      const htmlIssue = found.find((p) => p.field === 'html') ?? null;
+      setMessage('');
+      setNameError(found.find((p) => p.field === 'name')?.message ?? '');
+      setTypesError(found.find((p) => p.field === 'document_types')?.message ?? '');
+      setProblem(htmlIssue ? { message: htmlIssue.message, variable: null, line: null } : null);
+      refusalTarget.current = found[0].field;
+      setRefusals((n) => n + 1);
       return false;
     }
+    setNameError('');
+    setTypesError('');
     setMessage('');
     setBusy(kind);
     return true;
@@ -459,7 +486,30 @@ function TemplateEditor({
             <div className="field-grid">
               <div className="field">
                 <label htmlFor="tpl-name">Name</label>
-                <input id="tpl-name" className="input" maxLength={100} value={input.name} onChange={(e) => set({ name: e.target.value })} />
+                <input
+                  id="tpl-name"
+                  ref={nameRef}
+                  className="input"
+                  maxLength={100}
+                  value={input.name}
+                  aria-invalid={nameError ? true : undefined}
+                  aria-describedby={nameError ? 'tpl-name-problem' : undefined}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    set({ name: value });
+                    if (nameError && value.trim()) setNameError('');
+                  }}
+                />
+                {nameError ? (
+                  <small
+                    id="tpl-name-problem"
+                    className="field-error field-error--block"
+                    role="alert"
+                    style={{ marginTop: 0 }}
+                  >
+                    {nameError}
+                  </small>
+                ) : null}
               </div>
               <div className="field">
                 <label htmlFor="tpl-paper">Paper</label>
@@ -472,8 +522,23 @@ function TemplateEditor({
                 <label htmlFor="tpl-description">Description (optional)</label>
                 <input id="tpl-description" className="input" maxLength={500} value={input.description ?? ''} onChange={(e) => set({ description: e.target.value || null })} />
               </div>
-              <fieldset className="field field--full" style={{ border: 0, padding: 0, margin: 0 }}>
+              <fieldset
+                className="field field--full"
+                style={{ border: 0, padding: 0, margin: 0 }}
+                aria-describedby={typesError ? 'tpl-types-problem' : undefined}
+              >
                 <legend style={{ fontWeight: 600, marginBottom: 6 }}>Used for</legend>
+                {typesError ? (
+                  <small
+                    id="tpl-types-problem"
+                    ref={typesErrorRef}
+                    className="field-error field-error--block"
+                    role="alert"
+                    style={{ marginTop: 0 }}
+                  >
+                    {typesError}
+                  </small>
+                ) : null}
                 {initial.importedFrom && (
                   <p className="field-hint">Imported from {initial.importedFrom}.{input.document_types.length === 0 && ' Tick what this design is for, then Save.'}</p>
                 )}
@@ -483,16 +548,18 @@ function TemplateEditor({
                   </small>
                 ) : null}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 6 }}>
-                  {types.map((type) => {
+                  {types.map((type, index) => {
                     const on = input.document_types.includes(type);
                     return (
                       <div key={type} style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
                         <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                           <input
+                            ref={index === 0 ? firstTypeRef : undefined}
                             type="checkbox"
                             checked={on}
                             onChange={(e) => {
                               const next = toggle(input.document_types, type, e.target.checked);
+                              if (typesError && next.length > 0) setTypesError('');
                               set({
                                 document_types: next,
                                 default_for: cleanDefaults(next, input.default_for),

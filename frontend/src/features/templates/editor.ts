@@ -277,20 +277,42 @@ export function parseImportFile(fileName: string, text: string): { file: Templat
 /** The iframe preview document: the server already returns a full page; keep it inert. */
 export const PREVIEW_SANDBOX = '';
 
-/** What stops Save, Check or Preview PDF before the server is asked, or null. */
+/** Where a client-side press refusal belongs on the editor page. */
+export type PressProblemField = 'name' | 'document_types' | 'html';
+export type PressProblem = { field: PressProblemField; message: string };
+
+/** All client-side problems stopping Save, Check or Preview PDF, in page order. */
+export function pressProblems(
+  kind: 'save' | 'pdf' | 'check',
+  input: Pick<TemplateInput, 'name' | 'html' | 'document_types'>,
+  customError: string | null,
+): PressProblem[] {
+  const problems: PressProblem[] = [];
+  if (kind === 'save' && !input.name.trim()) {
+    problems.push({ field: 'name', message: 'Give the template a name.' });
+  }
+  if (input.document_types.length === 0) {
+    problems.push({ field: 'document_types', message: 'Tick at least one document type.' });
+  }
+  if (problems.length > 0) return problems;
+  if (!input.html.trim()) return [{ field: 'html', message: 'The HTML box is empty.' }];
+  return customError ? [{ field: 'html', message: customError }] : [];
+}
+
+/** First problem stopping Save, Check or Preview PDF before the server is asked, or null. */
 export function pressProblem(
   kind: 'save' | 'pdf' | 'check',
   input: Pick<TemplateInput, 'name' | 'html' | 'document_types'>,
   customError: string | null,
-): string | null {
-  if (kind === 'save' && !input.name.trim()) return 'Give the template a name.';
-  if (input.document_types.length === 0) return 'Tick at least one document type under “Used for”.';
-  if (!input.html.trim()) return 'The HTML box is empty.';
-  return customError;
+): PressProblem | null {
+  return pressProblems(kind, input, customError)[0] ?? null;
 }
 
-/** Brings a problem to the middle of the screen and moves the focus to it. */
-export function revealProblem(element: Pick<HTMLElement, 'focus' | 'scrollIntoView'> | null) {
+/** Focuses the problem target without jumping, then brings it (or scrollTarget) to the middle. */
+export function revealProblem(
+  element: Pick<HTMLElement, 'focus' | 'scrollIntoView'> | null,
+  scrollTarget: Pick<HTMLElement, 'scrollIntoView'> | null = element,
+) {
   element?.focus({ preventScroll: true });
-  element?.scrollIntoView({ block: 'center' });
+  scrollTarget?.scrollIntoView({ block: 'center' });
 }

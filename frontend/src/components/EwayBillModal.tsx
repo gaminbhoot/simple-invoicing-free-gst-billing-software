@@ -5,7 +5,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import api, { getApiErrorDetails, getApiErrorMessage } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import ModalCloseButton from './ModalCloseButton';
-import EwayThresholdNotice, { ewayIssuesTitle } from './EwayThresholdNotice';
+import EwayThresholdNotice, { EwayServicesOnlyNotice, ewayIssuesTitle } from './EwayThresholdNotice';
 import type { CompanyProfile, Invoice } from '../types/api';
 import { COMPANY_ADDRESS_PATH, hasCompanyAddress } from '../utils/companySetup';
 import {
@@ -15,6 +15,7 @@ import {
   ewayTextProblems,
   isCatalogueProblem,
   isItemTextProblem,
+  isServicesOnly,
   showDispatchState,
   showShipToState,
   showTransportDoc,
@@ -393,6 +394,26 @@ export default function EwayBillModal({ invoice, challan, onClose }: Props) {
     );
   }
 
+  const header = (
+    <div className="panel__header">
+      <div>
+        <p className="eyebrow">{isChallan ? `Delivery challan #${challan?.challan_number}` : `Invoice #${invoice?.invoice_number}`}</p>
+        <h2 id="eway-bill-title" className="nav-panel__title">Generate E-Way Bill</h2>
+      </div>
+      <ModalCloseButton onClick={onClose} label="Close E-Way Bill form" />
+    </div>
+  );
+
+  // ── Services only: nothing to fix and nothing to fill in ──
+  if (isServicesOnly(invoiceErrors)) {
+    return renderPanel(
+      <>
+        {header}
+        <EwayServicesOnlyNotice isChallan={isChallan} onClose={onClose} />
+      </>,
+    );
+  }
+
   // ── Form state ──
   // Names and addresses the file would leave empty: checked live from the form, so
   // the message goes the moment an English letter is typed.
@@ -435,13 +456,7 @@ export default function EwayBillModal({ invoice, challan, onClose }: Props) {
 
   return renderPanel(
     <>
-        <div className="panel__header">
-          <div>
-            <p className="eyebrow">{isChallan ? `Delivery challan #${challan?.challan_number}` : `Invoice #${invoice?.invoice_number}`}</p>
-            <h2 id="eway-bill-title" className="nav-panel__title">Generate E-Way Bill</h2>
-          </div>
-          <ModalCloseButton onClick={onClose} label="Close E-Way Bill form" />
-        </div>
+        {header}
 
         {/* Small bill: probably no E-Way Bill needed (guidance only, never blocks) */}
         {thresholdWarning && (
