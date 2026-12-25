@@ -365,10 +365,11 @@ describe('nested useDialogFocus runtime stacking', () => {
       getComputedStyle: () => ({ visibility: 'visible' }),
       matchMedia: () => ({ matches: false }),
     };
+    const mainEl = makeEl('main');
     const doc = {
       body,
       get activeElement() { return activeElement; },
-      querySelector: () => null,
+      querySelector: (selector: string) => (selector === 'main' ? mainEl : null),
     };
     const dispatchTab = (shiftKey = false) => {
       let prevented = false;
@@ -376,7 +377,7 @@ describe('nested useDialogFocus runtime stacking', () => {
       for (const fn of [...(listeners.get('keydown') ?? [])]) fn(event);
       return prevented;
     };
-    return { makeEl, body, win, doc, dispatchTab, getActive: () => activeElement };
+    return { makeEl, body, mainEl, win, doc, dispatchTab, getActive: () => activeElement };
   }
 
   it('keeps Tab trapped in the nested modal and restores focus to the parent dialog on close', async () => {
@@ -443,6 +444,58 @@ describe('nested useDialogFocus runtime stacking', () => {
       // Closing outer dialog restores focus to opener
       cleanups.pop()!();
       expect(env.getActive()).toBe(opener);
+
+      vi.doUnmock('react');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('restores focus to the top open dialog instead of <main> when the opener unmounted (mobile More menu)', async () => {
+    const env = makeEnv();
+    const outerOpener = env.makeEl('button');
+    const menuItem = env.makeEl('button');
+    const moreButton = env.makeEl('button');
+    const previewPanel = env.makeEl('div', [moreButton, menuItem]);
+    const ewayPanel = env.makeEl('div', [env.makeEl('button')]);
+    env.body.children.push(env.mainEl, outerOpener, previewPanel, ewayPanel);
+    outerOpener.focus();
+
+    vi.stubGlobal('window', env.win);
+    vi.stubGlobal('document', env.doc);
+
+    try {
+      const cleanups: Array<() => void> = [];
+      vi.resetModules();
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react');
+        return {
+          ...actual,
+          useEffect: (fn: () => void | (() => void)) => {
+            const teardown = fn();
+            if (typeof teardown === 'function') cleanups.push(teardown);
+          },
+          useRef: <T,>(init: T) => ({ current: init }),
+        };
+      });
+      const { useDialogFocus } = await import('./useDialogFocus');
+
+      // Open outer dialog (InvoicePreview), focus a transient menu item inside it
+      useDialogFocus({ current: previewPanel as unknown as HTMLElement });
+      menuItem.focus();
+
+      // Opening the nested dialog unmounts the mobile More menu item
+      useDialogFocus({ current: ewayPanel as unknown as HTMLElement });
+      previewPanel.children = [moreButton];
+
+      // Closing nested dialog must focus the still-open previewPanel, not <main>
+      cleanups.pop()!();
+      expect(env.getActive()).toBe(previewPanel);
+
+      // Closing outer dialog when its opener also unmounted falls back to <main>
+      env.body.children = [env.mainEl];
+      cleanups.pop()!();
+      expect(env.getActive()).toBe(env.mainEl);
 
       vi.doUnmock('react');
     } finally {
